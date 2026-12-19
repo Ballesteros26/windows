@@ -1,0 +1,35 @@
+name: build-debug  
+  
+on:  
+  workflow_dispatch:  
+  push:  
+    branches: [main]  
+  
+jobs:  
+  build:  
+    runs-on: windows-latest  
+    steps:  
+      - name: Checkout  
+        uses: actions/checkout@v4  
+  
+      - name: Verify SDK zip  
+        shell: pwsh  
+        run: if (-not (Test-Path "$env:GITHUB_WORKSPACE\URnetworkSdkWindows.zip")) { throw "URnetworkSdkWindows.zip not found at repo root" }  
+  
+      - name: Build Debug x64  
+        shell: pwsh  
+        run: pwsh -File app\tools\build-local.ps1 -Configuration Debug -Platform x64 -SdkZip "$env:GITHUB_WORKSPACE\URnetworkSdkWindows.zip"  
+  
+      - name: Upload Debug binaries  
+        if: always()  
+        uses: actions/upload-artifact@v4  
+        with:  
+          name: URnetwork-Debug-x64  
+          path: app/build/x64/Debug/  
+  
+      - name: Upload msbuild log  
+        if: always()  
+        uses: actions/upload-artifact@v4  
+        with:  
+          name: msbuild-log  
+          path: app/msbuild-local-x64.log
