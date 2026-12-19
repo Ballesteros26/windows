@@ -1,0 +1,49 @@
+name: build-debug
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      CONFIGURATION: Debug
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC dev environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Fetch dependencies and build
+        shell: pwsh
+        run: |
+          $sdkZip = Join-Path $env:GITHUB_WORKSPACE "URnetworkSdkWindows.zip"
+          if (-not (Test-Path $sdkZip)) { throw "URnetworkSdkWindows.zip not found at $sdkZip" }
+
+          .\app\tools\fetch-deps.ps1 -SdkZip $sdkZip -Platforms x64 -Configuration $env:CONFIGURATION
+
+          $msbuildArgs = @(
+            "app\URnetwork.sln",
+            "/restore",
+            "/p:Configuration=$env:CONFIGURATION",
+            "/p:Platform=x64",
+            "/p:PlatformToolset=v145",
+            "/p:WindowsTargetPlatformVersion=10.0.26100.0",
+            "/p:RestorePackagesConfig=true",
+            "/m",
+            "/nologo",
+            "/v:minimal"
+          )
+          msbuild @msbuildArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: URnetwork-${{ env.CONFIGURATION }}-x64
+          path: app/build/x64/${{ env.CONFIGURATION }}
+          if-no-files-found: error
