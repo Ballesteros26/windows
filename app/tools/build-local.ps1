@@ -90,7 +90,7 @@ SDK zip not found at $SdkZip
 Build one with build-sdk.ps1 (URnetworkSdkWindows.zip), or pass -SdkZip <path>.
 "@
   }
-  & "$app\tools\fetch-deps.ps1" -SdkZip (Resolve-Path $SdkZip).Path
+  & "$app\tools\fetch-deps.ps1" -SdkZip (Resolve-Path $SdkZip).Path -Platforms @($Platform) -Configuration $Configuration
 }
 
 # --- build --------------------------------------------------------------------
