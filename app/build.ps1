@@ -123,8 +123,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Remove-Item (Join-Path $OutDir "*.msi") -Force -ErrorAction SilentlyContinue
 
 # 1. Fetch wintun (pinned) + unzip the SDK + build the per-arch import libs.
-& "$PSScriptRoot\tools\fetch-deps.ps1" -SdkZip $SdkZip -Platforms $Platforms
-
+& "$PSScriptRoot\tools\fetch-deps.ps1" -SdkZip $SdkZip -Platforms $Platforms -Configuration $Configuration
 # 2. Set the version into the app + installer. tools\UrVersion.ps1 is the one
 #    derivation (CI calls it too): from $Version, <YYYY.M.D>-<code> as run.sh
 #    passes it, it returns every Ur* property the projects read and the
