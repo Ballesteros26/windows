@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <!-- URnetwork tray app: WinUI 3 (Windows App SDK), C++/WinRT, unpackaged.
      WindowsAppSDKSelfContained=true (below) deploys the WindowsAppRuntime into
      the output folder, so neither the portable zip nor the installer needs a
@@ -168,7 +168,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalLibraryDirectories>$(UrnSdkDir);$(UrnRepoRoot)third_party\zxing-cpp\lib\$(Platform);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(UrnSdkDir);$(UrnRepoRoot)third_party\zxing-cpp\lib\$(Platform)\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <!-- crypt32.lib: WalletConnect.cpp uses CryptBinaryToStringA (Base64) -> __imp_CryptBinaryToStringA,
            SdkHost.cpp CryptStringToBinaryA (the sso identity token's nonce claim).
            winhttp.lib + bcrypt.lib: UpdateChecker.cpp (WinHttp* / BCrypt*).
