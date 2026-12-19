@@ -168,7 +168,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalLibraryDirectories>$(UrnSdkDir);$(UrnRepoRoot)third_party\zxing-cpp\lib\$(Platform)\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(UrnSdkDir);$(UrnRepoRoot)third_party\zxing-cpp\lib\$(Platform);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <!-- crypt32.lib: WalletConnect.cpp uses CryptBinaryToStringA (Base64) -> __imp_CryptBinaryToStringA,
            SdkHost.cpp CryptStringToBinaryA (the sso identity token's nonce claim).
            winhttp.lib + bcrypt.lib: UpdateChecker.cpp (WinHttp* / BCrypt*).
