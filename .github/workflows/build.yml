@@ -1,9 +1,8 @@
 name: build-debug  
   
 on:  
-  workflow_dispatch:  
   push:  
-    branches: [main]  
+  workflow_dispatch:  
   
 jobs:  
   build:  
@@ -12,24 +11,20 @@ jobs:
       - name: Checkout  
         uses: actions/checkout@v4  
   
-      - name: Verify SDK zip  
-        shell: pwsh  
-        run: if (-not (Test-Path "$env:GITHUB_WORKSPACE\URnetworkSdkWindows.zip")) { throw "URnetworkSdkWindows.zip not found at repo root" }  
+      - name: Setup MSBuild  
+        uses: microsoft/setup-msbuild@v2  
   
-      - name: Build Debug x64  
-        shell: pwsh  
-        run: pwsh -File app\tools\build-local.ps1 -Configuration Debug -Platform x64 -SdkZip "$env:GITHUB_WORKSPACE\URnetworkSdkWindows.zip"  
+      - name: Setup MSVC dev environment  
+        uses: ilammy/msvc-dev-cmd@v1  
   
-      - name: Upload Debug binaries  
-        if: always()  
+      - name: Fetch dependencies and build Debug x64  
+        shell: pwsh  
+        run: |  
+          app\tools\fetch-deps.ps1 -SdkZip URnetworkSdkWindows.zip -Platforms x64  
+          msbuild app\URnetwork.sln /p:Configuration=Debug /p:Platform=x64 /m /nologo /v:minimal  
+  
+      - name: Upload build output  
         uses: actions/upload-artifact@v4  
         with:  
           name: URnetwork-Debug-x64  
-          path: app/build/x64/Debug/  
-  
-      - name: Upload msbuild log  
-        if: always()  
-        uses: actions/upload-artifact@v4  
-        with:  
-          name: msbuild-log  
-          path: app/msbuild-local-x64.log
+          path: app/build/x64/Debug
