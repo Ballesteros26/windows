@@ -33,7 +33,8 @@ jobs:
           foreach ($f in $required) {
             if (-not (Test-Path $f)) { throw "missing after fetch-deps: $f" }
           }
-
+          Test-Path "app\third_party\zxing-cpp\lib\x64\Debug\ZXing.lib"    # 應為 True
+          Test-Path "app\third_party\zxing-cpp\lib\x64\Release\ZXing.lib"  # 應為 True
           $msbuildArgs = @(
             "app\URnetwork.sln",
             "/restore",
