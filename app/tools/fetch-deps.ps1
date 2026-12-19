@@ -16,8 +16,9 @@ param(
   [string]$WintunVersion = "0.14.1",
   [string]$ZXingVersion = "2.2.1",
   [ValidateSet("x64", "ARM64")][string[]]$Platforms = @("x64", "ARM64"),
-  # zxing-cpp is a cmake build of a few hundred files; skipping it is for an
-  # inner loop that is not touching the extender import sheet
+  # zxing-cpp is a static lib: its CRT and _ITERATOR_DEBUG_LEVEL must match
+  # the App configuration that links it (/MDd Debug, /MD Release).
+  [ValidateSet("Debug", "Release")][string]$Configuration = "Release",
   [switch]$SkipZXing
 )
 
@@ -128,11 +129,11 @@ Write-Host "Wintun OK (signer + hash verified)."
 $ZXingSha256 = "71D9288F0637D321EE6823D8C27E684E9A00D4FFB92F18AFF95FB5342CB6521D"
 $zxingDir = Join-Path $thirdParty "zxing-cpp"
 $zxingBuilt = (Test-Path (Join-Path $zxingDir "include\ZXing\ReadBarcode.h")) -and
-  -not ($Platforms | Where-Object { -not (Test-Path (Join-Path $zxingDir "lib\$_\ZXing.lib")) })
+  -not ($Platforms | Where-Object { -not (Test-Path (Join-Path $zxingDir "lib\$_\$Configuration\ZXing.lib")) })
 if ($SkipZXing) {
   Write-Host "zxing-cpp skipped (-SkipZXing)."
 } elseif ($zxingBuilt) {
-  Write-Host "zxing-cpp $ZXingVersion already built."
+  Write-Host "zxing-cpp $ZXingVersion $Configuration already built."
 } else {
   if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
     throw "cmake not found on PATH; zxing-cpp needs it (or re-run with -SkipZXing)"
@@ -154,7 +155,7 @@ if ($SkipZXing) {
 
   New-Item -ItemType Directory -Force -Path (Join-Path $zxingDir "include") | Out-Null
   foreach ($platform in $Platforms) {
-    $buildDir = Join-Path $env:TEMP "zxing-build-$platform"
+    $buildDir = Join-Path $env:TEMP "zxing-build-$platform-$Configuration"
     $installDir = Join-Path $buildDir "install"
     Remove-Item -Recurse -Force $buildDir -ErrorAction SilentlyContinue
     & cmake -S $zxingSrc -B $buildDir -A $platform `
@@ -165,19 +166,20 @@ if ($SkipZXing) {
       -DBUILD_BLACKBOX_TESTS=OFF `
       -DBUILD_UNIT_TESTS=OFF `
       -DBUILD_PYTHON_MODULE=OFF `
+      '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW' `
+      '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>DLL' `
       -DCMAKE_INSTALL_PREFIX="$installDir" | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "zxing-cpp cmake configure failed for $platform" }
-    & cmake --build $buildDir --config Release --target install | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "zxing-cpp build failed for $platform" }
+    if ($LASTEXITCODE -ne 0) { throw "zxing-cpp cmake configure failed for $platform $Configuration" }
+    & cmake --build $buildDir --config $Configuration --target install | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "zxing-cpp build failed for $platform $Configuration" }
 
-    $libDst = Join-Path $zxingDir "lib\$platform"
+    $libDst = Join-Path $zxingDir "lib\$platform\$Configuration"
     New-Item -ItemType Directory -Force -Path $libDst | Out-Null
     $lib = Get-ChildItem "$installDir\lib" -Filter "ZXing*.lib" | Select-Object -First 1
-    if (-not $lib) { throw "zxing-cpp produced no import/static lib for $platform" }
+    if (-not $lib) { throw "zxing-cpp produced no import/static lib for $platform $Configuration" }
     Copy-Item $lib.FullName (Join-Path $libDst "ZXing.lib") -Force
-    # The headers are arch independent, so one copy serves both; copying on
-    # every pass is what keeps a partial earlier run from leaving a stale tree.
     Copy-Item "$installDir\include\*" (Join-Path $zxingDir "include") -Recurse -Force
+    Write-Host "zxing-cpp $ZXingVersion $platform $Configuration OK."
   }
   Copy-Item (Join-Path $zxingSrc "LICENSE") (Join-Path $zxingDir "zxing-cpp-license.txt") -Force
   Write-Host "zxing-cpp $ZXingVersion OK."
