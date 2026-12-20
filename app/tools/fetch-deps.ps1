@@ -151,3 +151,90 @@ if ($SkipZXing) {
     throw "cmake not found on PATH; zxing-cpp needs it (or re-run with -SkipZXing)"
   }
   $zxingZip = Join-Path $wintunCache "zxing-cpp-$ZXingVersion.zip"
+  if (-not (Test-Path $zxingZip)) {
+    Write-Host "Downloading zxing-cpp $ZXingVersion ..."
+    Invoke-WebRequest -Uri "https://github.com/zxing-cpp/zxing-cpp/archive/refs/tags/v$ZXingVersion.zip" -OutFile $zxingZip
+  }
+  $zxingActual = (Get-FileHash -Algorithm SHA256 $zxingZip).Hash
+  if ($zxingActual -ne $ZXingSha256) {
+    Remove-Item -Force $zxingZip -ErrorAction SilentlyContinue
+    throw "zxing-cpp SHA256 mismatch: expected $ZXingSha256, got $zxingActual"
+  }
+  $zxingExtract = Join-Path $env:TEMP "zxing-cpp-extract"
+  Remove-Item -Recurse -Force $zxingExtract -ErrorAction SilentlyContinue
+  Expand-Archive -Path $zxingZip -DestinationPath $zxingExtract
+  $zxingSrc = Join-Path $zxingExtract "zxing-cpp-$ZXingVersion"
+
+  New-Item -ItemType Directory -Force -Path (Join-Path $zxingDir "include") | Out-Null
+  foreach ($platform in $Platforms) {
+    foreach ($config in $ZXingConfigurations) {
+      # A separate build + install tree per configuration: under the Visual
+      # Studio generator a single install dir would collapse Debug and Release
+      # archives into the same lib\ZXing.lib, each overwriting the other.
+      $buildDir = Join-Path $env:TEMP "zxing-build-$platform-$config"
+      $installDir = Join-Path $buildDir "install"
+      Remove-Item -Recurse -Force $buildDir -ErrorAction SilentlyContinue
+      & cmake -S $zxingSrc -B $buildDir -A $platform `
+        -DBUILD_SHARED_LIBS=OFF `
+        -DBUILD_WRITERS=OFF `
+        -DBUILD_READERS=ON `
+        -DBUILD_EXAMPLES=OFF `
+        -DBUILD_BLACKBOX_TESTS=OFF `
+        -DBUILD_UNIT_TESTS=OFF `
+        -DBUILD_PYTHON_MODULE=OFF `
+        -DCMAKE_INSTALL_PREFIX="$installDir" | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "zxing-cpp cmake configure failed for $platform $config" }
+      & cmake --build $buildDir --config $config --target install | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "zxing-cpp build failed for $platform $config" }
+
+      $libDst = Join-Path $zxingDir "lib\$platform\$config"
+      New-Item -ItemType Directory -Force -Path $libDst | Out-Null
+      $lib = Get-ChildItem "$installDir\lib" -Filter "ZXing*.lib" | Select-Object -First 1
+      if (-not $lib) { throw "zxing-cpp produced no import/static lib for $platform $config" }
+      Copy-Item $lib.FullName (Join-Path $libDst "ZXing.lib") -Force
+    }
+    # The headers are arch independent, so one copy serves both; copying on
+    # every pass is what keeps a partial earlier run from leaving a stale tree.
+    Copy-Item "$installDir\include\*" (Join-Path $zxingDir "include") -Recurse -Force
+  }
+  Copy-Item (Join-Path $zxingSrc "LICENSE") (Join-Path $zxingDir "zxing-cpp-license.txt") -Force
+  Write-Host "zxing-cpp $ZXingVersion OK."
+}
+
+# --- URnetwork SDK: unzip per-arch and build import libs ------------------------
+if (-not (Test-Path $SdkZip)) {
+  Write-Warning "SDK zip not found at $SdkZip. Build it with 'make -C sdk/cgo build_windows' on the build server, then re-run."
+  return
+}
+$sdkExtract = Join-Path $env:TEMP "urnetwork-sdk-extract"
+Remove-Item -Recurse -Force $sdkExtract -ErrorAction SilentlyContinue
+Expand-Archive -Path $SdkZip -DestinationPath $sdkExtract
+
+foreach ($arch in $architectures) {
+  $src = Join-Path $sdkExtract "windows\$arch"
+  $dst = Join-Path $thirdParty "urnetwork-sdk\$arch"
+  New-Item -ItemType Directory -Force -Path $dst | Out-Null
+  Copy-Item "$src\URnetworkSdk.dll" $dst -Force
+  Copy-Item "$src\urnetwork_sdk.h" $dst -Force
+  Copy-Item "$src\urnetwork_sdk.hpp" $dst -Force
+  Copy-Item "$src\urnetwork_sdk.def" $dst -Force
+  # generate the import library from the module-definition file
+  $machine = if ($arch -eq "arm64") { "arm64" } else { "x64" }
+  & lib.exe "/def:$dst\urnetwork_sdk.def" "/machine:$machine" "/out:$dst\URnetworkSdk.lib" | Out-Null
+  Write-Host "SDK $arch OK."
+}
+
+# --- nlohmann/json (single header) --------------------------------------------
+# Vendored instead of via vcpkg: the app is the only vcpkg consumer and vcpkg's
+# MSBuild integration collides with the Windows App SDK. json.hpp is header-only,
+# so a pinned single-header drop-in is simpler + reproducible. wil was declared in
+# the old vcpkg manifest but is never #included, so it's dropped entirely.
+$nlohmannDir = Join-Path $thirdParty "vendor-include\nlohmann"
+if (-not (Test-Path (Join-Path $nlohmannDir "json.hpp"))) {
+  New-Item -ItemType Directory -Force -Path $nlohmannDir | Out-Null
+  Write-Host "Downloading nlohmann/json 3.12.0 (single header) ..."
+  Invoke-WebRequest -Uri "https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp" -OutFile (Join-Path $nlohmannDir "json.hpp")
+}
+Write-Host "nlohmann/json OK."
+
+Write-Host "Dependencies fetched."
