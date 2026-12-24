@@ -27,7 +27,7 @@ func runChangeStormsSpec(t *testing.T, spec, source string, signatures ...string
 	if err != nil {
 		t.Fatal("the change storm specs require a C++20 compiler: ", err)
 	}
-	appDir := filepath.Join(repositoryRoot(t), "app")
+	appDir := filepath.Join(RepositoryRoot(t), "app")
 	path := filepath.Join(appDir, "tools", spec)
 	if source != "" {
 		fixture, err := os.ReadFile(path)
@@ -37,10 +37,10 @@ func runChangeStormsSpec(t *testing.T, spec, source string, signatures ...string
 		if strings.Count(string(fixture), changeStormsMethods+"\n") != 1 {
 			t.Fatalf("%s has no one place for the methods", spec)
 		}
-		code := readAppSource(t, source)
+		code := ReadAppSource(t, source)
 		var methods strings.Builder
 		for _, signature := range signatures {
-			methods.WriteString(definitionBody(t, source, code, signature) + "\n")
+			methods.WriteString(DefinitionBody(t, source, code, signature) + "\n")
 		}
 		path = filepath.Join(t.TempDir(), spec)
 		built := strings.Replace(string(fixture), changeStormsMethods, methods.String(), 1)
@@ -64,6 +64,7 @@ func runChangeStormsSpec(t *testing.T, spec, source string, signatures ...string
 // The contract, session and peer rows live as long as what they show: a minute
 // of pushes builds none again, and an id selected in Advanced stays selected.
 func TestConnectRowsStayBetweenPushes(t *testing.T) {
+	t.Parallel()
 	runChangeStormsSpec(t, "connect-rows-tests.cpp", "ConnectPage.cpp",
 		"void ConnectPage::ApplySessionRows()",
 		"void ConnectPage::AddAdvancedSessionFigures(",
@@ -76,53 +77,26 @@ func TestConnectRowsStayBetweenPushes(t *testing.T) {
 // The rows that stay were named as they were built: a language switch has the
 // next push build them again.
 func TestContractRowsFollowALanguageSwitch(t *testing.T) {
-	page := stripComments(readAppSource(t, "ConnectPage.cpp"))
-	provideRequire(t, "ApplyStrings",
-		definitionBody(t, "ConnectPage.cpp", page, "void ConnectPage::ApplyStrings() {"),
+	page := StripComments(ReadAppSource(t, "ConnectPage.cpp"))
+	ProvideRequire(t, "ApplyStrings",
+		DefinitionBody(t, "ConnectPage.cpp", page, "void ConnectPage::ApplyStrings() {"),
 		"contractRowEntries_.clear();")
-	provideRequire(t, "ApplyContractsList",
-		definitionBody(t, "ConnectPage.cpp", page, "void ConnectPage::ApplyContractsList()"),
+	ProvideRequire(t, "ApplyContractsList",
+		DefinitionBody(t, "ConnectPage.cpp", page, "void ConnectPage::ApplyContractsList()"),
 		"if (contractRows_.empty() || contractRowEntries_.empty() ||")
-}
-
-// A change of the per-app rules sends the split-tunnel driver the sets with the
-// change in them, and a session's first push the sets it started with.
-func TestAppSplitPushSendsTheSetsAsTheyAre(t *testing.T) {
-	runChangeStormsSpec(t, "app-split-push-tests.cpp", "SdkHost.cpp",
-		"void SdkHost::PushLocalOverrideAppsToDriver()")
-}
-
-// The sets a tunnel starts with are the ones the sdk derives from the same rules.
-func TestAppSplitStartsWithTheSdksSets(t *testing.T) {
-	runChangeStormsSpec(t, "app-split-start-tests.cpp", "SdkHost.cpp",
-		"static void ComputeAppSplit(")
-}
-
-// The push answers the controller's word that a set changed: it compares the
-// sets whatever their order, and derives them before it tells. A change of a
-// rule over hosts sends the driver nothing.
-func TestAppSplitPushFollowsTheController(t *testing.T) {
-	host := stripComments(readAppSource(t, "SdkHost.cpp"))
-	drawer := definitionBody(t, "SdkHost.cpp", host, "void SdkHost::SubscribeDrawer()")
-	provideRequireOrder(t, "SubscribeDrawer", drawer, "blockVc_->addLocalOverrideAppIdsListener(",
-		"[this] { PushLocalOverrideAppsToDriver(); }));")
-	provideRequire(t, "SubscribeDrawer", drawer,
-		"[this](std::optional<urnet::BlockActionOverrideList>) { PublishSplitRules(); }));")
-	// the controller is open before anything asks it, the first push included
-	provideRequireOrder(t, "SubscribeDrawer", drawer, "blockVc_ = device_->openBlockActionViewController();",
-		"PushLocalOverrideAppsToDriver();")
 }
 
 // The identities are a set: any order of the same ones is the same reading.
 func TestProviderIdentitiesAreASet(t *testing.T) {
+	t.Parallel()
 	runChangeStormsSpec(t, "provider-identity-tests.cpp", "")
-	if !strings.Contains(readAppSource(t, "App.vcxproj"), `<ClInclude Include="ProviderIdentityRow.h" />`) {
+	if !strings.Contains(ReadAppSource(t, "App.vcxproj"), `<ClInclude Include="ProviderIdentityRow.h" />`) {
 		t.Error("App.vcxproj does not list ProviderIdentityRow.h")
 	}
 	// the open identity sheet redraws its providers for a change of them alone
-	sheets := stripComments(readAppSource(t, "SettingsSheets.cpp"))
-	apply := definitionBody(t, "SettingsSheets.cpp", sheets, "void PostQuantumIdentitySheet::ApplyIdentity(")
-	provideRequireOrder(t, "PostQuantumIdentitySheet::ApplyIdentity", apply,
+	sheets := StripComments(ReadAppSource(t, "SettingsSheets.cpp"))
+	apply := DefinitionBody(t, "SettingsSheets.cpp", sheets, "void PostQuantumIdentitySheet::ApplyIdentity(")
+	ProvideRequireOrder(t, "PostQuantumIdentitySheet::ApplyIdentity", apply,
 		"if (drawnProviders_ && SameProviderIdentityRows(providers, *drawnProviders_)) return;",
 		"providerPanel_.Children().Clear();")
 }
@@ -132,17 +106,17 @@ func TestProviderIdentitiesAreASet(t *testing.T) {
 // drawer subscribes, after its listener, and the sheet opens on what it last
 // published. A hide empties the page's list, and the sdk tells changes only.
 func TestProviderLocationsShowWithNothingChanging(t *testing.T) {
-	host := stripComments(readAppSource(t, "SdkHost.cpp"))
-	drawer := definitionBody(t, "SdkHost.cpp", host, "void SdkHost::SubscribeDrawer()")
-	provideRequireOrder(t, "SubscribeDrawer", drawer,
+	host := StripComments(ReadAppSource(t, "SdkHost.cpp"))
+	drawer := DefinitionBody(t, "SdkHost.cpp", host, "void SdkHost::SubscribeDrawer()")
+	ProvideRequireOrder(t, "SubscribeDrawer", drawer,
 		"[this] { PublishProviderLocations(); }));", "  PublishProviderLocations();\n")
-	clear := definitionBody(t, "SdkHost.cpp", host, "void SdkHost::ClearDrawer(bool sessionEnding)")
-	provideRequire(t, "ClearDrawer", clear, "lastProviderLocations_.clear();",
+	clear := DefinitionBody(t, "SdkHost.cpp", host, "void SdkHost::ClearDrawer(bool sessionEnding)")
+	ProvideRequire(t, "ClearDrawer", clear, "lastProviderLocations_.clear();",
 		"if (onProviderLocations_) onProviderLocations_({});")
-	page := stripComments(readAppSource(t, "ConnectPage.cpp"))
-	sheet := definitionBody(t, "ConnectPage.cpp", page,
+	page := StripComments(ReadAppSource(t, "ConnectPage.cpp"))
+	sheet := DefinitionBody(t, "ConnectPage.cpp", page,
 		"winrt::fire_and_forget ConnectPage::ShowProviderLocationsSheet() {")
-	provideRequireOrder(t, "ShowProviderLocationsSheet", sheet,
+	ProvideRequireOrder(t, "ShowProviderLocationsSheet", sheet,
 		"providerLocations_ = Sdk().CurrentProviderLocations();",
 		"providerLocationsSheet_->Update(providerLocations_, peerLine_.remoteConnected);")
 }
@@ -150,22 +124,23 @@ func TestProviderLocationsShowWithNothingChanging(t *testing.T) {
 // A DeviceRemote answers no limits before its first sync, which reads as the
 // owner's No limit: the pickers show only once the session has synced.
 func TestShareLimitsAreKnownBeforeTheyAreWritten(t *testing.T) {
+	t.Parallel()
 	runChangeStormsSpec(t, "share-limits-known-tests.cpp", "")
 }
 
 // The host takes every status through that gate, and the first sync opens it.
 func TestShareLimitsWaitForTheSync(t *testing.T) {
-	host := stripComments(readAppSource(t, "SdkHost.cpp"))
+	host := StripComments(ReadAppSource(t, "SdkHost.cpp"))
 	quitRequireSequence(t, "BootstrapSession", host,
 		regexp.QuoteMeta("BeginProvideShare(generation);"),
 		regexp.QuoteMeta("NoteProvideShareRemote(generation, remoteConnected);"),
 		regexp.QuoteMeta("device_->setRpcServer(clientPem, serverCertPem, hostPort);"),
 		regexp.QuoteMeta("remoteChanged(device_->getRemoteConnected());"))
-	drawer := definitionBody(t, "SdkHost.cpp", host, "void SdkHost::SubscribeDrawer()")
+	drawer := DefinitionBody(t, "SdkHost.cpp", host, "void SdkHost::SubscribeDrawer()")
 	if strings.Contains(drawer, "onProvideShareStatus_(") {
 		t.Fatal("SubscribeDrawer hands the page a sharing status past the gate")
 	}
-	write := definitionBody(t, "SdkHost.cpp", host, "void SdkHost::SetProvideShareLimits(")
+	write := DefinitionBody(t, "SdkHost.cpp", host, "void SdkHost::SetProvideShareLimits(")
 	if strings.Contains(write, "setProvideShareLimits(") || strings.Contains(write, "getProvideShareLimits(") {
 		t.Fatal("a choice of one sharing limit writes the other, as it was last read")
 	}

@@ -7,6 +7,7 @@
 #include "DeviceClock.h"
 
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
+#include <winrt/Microsoft.UI.Xaml.Automation.Peers.h>  // the pill toast's live region
 #include <winrt/Microsoft.UI.Xaml.Documents.h>  // the Advanced row's chip flow
 #include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>  // PeerDot Ellipse.Fill
@@ -83,6 +84,21 @@ static_assert(std::string_view(urnet::AdvancedRowReasonNone) == advanced::kReaso
 static_assert(std::string_view(urnet::AdvancedRowReasonUniqueIp) == advanced::kReasonUniqueIp);
 static_assert(std::string_view(urnet::AdvancedRowReasonFixedIpOff) == advanced::kReasonFixedIpOff);
 
+// the pill stack's kinds, icons and tones ConnectPillStackPresentation.h reads,
+// as the sdk names them
+static_assert(std::string_view(urnet::ConnectPillKindMode) == pillstack::kKindMode);
+static_assert(std::string_view(urnet::ConnectPillKindSystemStop) == pillstack::kKindSystemStop);
+static_assert(std::string_view(urnet::ConnectPillKindKillSwitch) == pillstack::kKindKillSwitch);
+static_assert(std::string_view(urnet::ConnectPillKindPostQuantum) == pillstack::kKindPostQuantum);
+static_assert(std::string_view(urnet::ConnectPillIconNone) == pillstack::kIconNone);
+static_assert(std::string_view(urnet::ConnectPillIconQuality) == pillstack::kIconQuality);
+static_assert(std::string_view(urnet::ConnectPillIconSpeed) == pillstack::kIconSpeed);
+static_assert(std::string_view(urnet::ConnectPillIconSwap) == pillstack::kIconSwap);
+static_assert(std::string_view(urnet::ConnectPillIconPostQuantum) == pillstack::kIconPostQuantum);
+static_assert(std::string_view(urnet::ConnectPillToneControl) == pillstack::kToneControl);
+static_assert(std::string_view(urnet::ConnectPillToneStatus) == pillstack::kToneStatus);
+static_assert(std::string_view(urnet::ConnectPillToneNotice) == pillstack::kToneNotice);
+
 namespace {
 // country-code case folding for the dns pill: the sdk recommendation/color
 // lookups are keyed on the lowercase code; ToUpper is the display fallback when
@@ -122,6 +138,7 @@ ConnectPage::ConnectPage(winrt::URnetwork::implementation::MainWindow& window)
 
 ConnectPage::~ConnectPage() {
   if (chartTimer_) chartTimer_.Stop();
+  if (pillToastTimer_) pillToastTimer_.Stop();
 }
 
 void ConnectPage::Initialize() {
@@ -129,7 +146,7 @@ void ConnectPage::Initialize() {
   BuildHero();
   WireDrawerFeeds();
   BuildSlowPill();
-  BuildKillSwitchNotice();
+  BuildPillStack();
   BuildAdvancedRow();
 
   // the '?' at the end of the provide group's header: what providing is
@@ -276,7 +293,9 @@ void ConnectPage::ApplyStrings() {
   w_.PaneBTitle().Text(Loc("activity"));
   w_.PaneCTitle().Text(Loc("client_statistics"));
   if (slowPill_) slowPill_->ApplyStrings();
-  ApplyKillSwitchNoticeWords();
+  // the pill stack's words and names, and the toast's
+  DrawPillStack();
+  ApplyPillToast();
   w_.ConnectionsLabel().Text(Loc("connections"));
   w_.DataUsageLabel().Text(Loc("data_usage"));
   w_.PeersGroupLabel().Text(Loc("network_peers"));
@@ -1294,7 +1313,8 @@ void ConnectPage::ApplyConnectStatus() {
   // And a teardown the service or this app began by itself (a wedged sdk, a new
   // credential) keeps the floor while the session reconnects, kill switch on or
   // off (held_for_reconnect, owner rule 2026-12-16): the headline says
-  // connecting and the same line says the traffic is blocked, not exposed, from
+  // connecting and the same line says the traffic is held, not exposed (bar
+  // the apps and sites the user chose to bypass), from
   // the first moment, with Disconnect on the button.
   const bool heldForReconnect = w_.statusHeldForReconnect();
   {
@@ -1304,9 +1324,9 @@ void ConnectPage::ApplyConnectStatus() {
          render == Health::Failed || heldForReconnect)) {
       if (w_.statusWfpState() != "off") {
         held = AdvW("conn_traffic_blocked",
-                    L"No working provider right now — your traffic is blocked, "
-                    L"not exposed. Disconnect to go back to your normal "
-                    L"connection.");
+                    L"No working provider right now — your traffic is held, "
+                    L"not exposed, except apps and sites you chose to bypass. "
+                    L"Disconnect to go back to your normal connection.");
       } else {
         held = AdvW("conn_traffic_blocked_unprotected",
                     L"No working provider right now — traffic sent into the "
@@ -1325,8 +1345,8 @@ void ConnectPage::ApplyConnectStatus() {
         held += L" ";
         held += AdvW("conn_failsafe_armed",
                      L"If URnetwork doesn't respond shortly, the connection "
-                     L"restarts automatically. Your traffic stays blocked until "
-                     L"it reconnects.");
+                     L"restarts automatically. Until it reconnects, traffic is "
+                     L"held, except apps and sites you chose to bypass.");
       }
     } else if (!connected_ && proto::IsFailsafeStop(w_.statusStopReason())) {
       // #41 THE EXPLANATION. Rendered while DISCONNECTED, which is the one state
@@ -1338,10 +1358,11 @@ void ConnectPage::ApplyConnectStatus() {
       // going out normally" would be false in the direction that matters.
       held = w_.statusWfpState() != "off"
                  ? AdvW("conn_failsafe_blocked",
-                        L"The tunnel could not carry traffic, so URnetwork shut "
-                        L"it down. The kill switch is on, so nothing leaves "
-                        L"this machine until you connect again or turn the kill "
-                        L"switch off — nothing is leaking.")
+                        L"The tunnel could not carry traffic, so URnetwork "
+                        L"shut it down. The kill switch is on, so traffic is "
+                        L"held until you connect again or turn the kill switch "
+                        L"off. Only apps and sites you chose to bypass can "
+                        L"still connect.")
                  : AdvW("conn_failsafe_restored",
                         L"URnetwork disconnected you to keep you online: the "
                         L"tunnel was up but nothing was getting through. Your "
@@ -1487,8 +1508,8 @@ void ConnectPage::ApplyConnectStatus() {
   w_.ConnectButton().IsEnabled(control.Enabled);
   w_.ConnectHero().IsEnabled(control.Enabled);
 
-  // the kill switch notice reads the state this render shows
-  ApplyKillSwitchNotice();
+  // the pill stack reads the state this render shows
+  ApplyPillStack();
 }
 
 // Swap the connect action between its filled and outlined forms. Looked up by
@@ -1982,8 +2003,8 @@ void ConnectPage::BuildSlowPill() {
         if (auto self = weak.get()) {
           auto& page = self->connect();
           if (page.slowPill_) page.slowPill_->SetSuppressed(self->RegionPromptBar().IsOpen());
-          // the kill switch notice hides with the pill
-          page.ApplyKillSwitchNotice();
+          // the pill stack's notices hide with the pill
+          page.ApplyPillStack();
         }
       });
   slowPill_->SetSuppressed(w_.RegionPromptBar().IsOpen());
@@ -2005,8 +2026,8 @@ void ConnectPage::PlaceSlowPill() {
                       : paneCount_ == 2 ? w_.PaneBTitle()
                                         : w_.PaneATitle());
   slowPillPanes_ = paneCount_;
-  // the kill switch notice goes with the pill
-  PlaceKillSwitchNotice();
+  // the pill stack goes with the pill
+  PlacePillStack();
 }
 
 void ConnectPage::ApplyPaneCount(int panes) {
@@ -2018,13 +2039,14 @@ void ConnectPage::ApplyTransportDelay(std::optional<urnw::slow::Reading> const& 
   if (slowPill_) slowPill_->Apply(reading);
 }
 
-// ---- the kill switch notice (owner, 2026-12-07) ------------------------------
+// ---- the pill stack (owner, 2026-12-21; ConnectPillStackPresentation.h) -----
 
-// The notice in the pill's frame (SlowInternetPill.cpp): 30 tall, the pill's
-// fill (black; white in the light theme), in a 1 px outline of amber at 35%,
-// with square corners. With no tunnel before its words, they sit 10 from each
-// side and 4 from the top and the bottom, the outline included, and it keeps
-// the pill's 10 after the header's title.
+// The notices in the pill's frame (SlowInternetPill.cpp), as the kill switch
+// notice has been since 2026-12-07: 30 tall, the pill's fill (black; white in
+// the light theme), in a 1 px outline of amber at 35%, with square corners.
+// With no tunnel before its words, they sit 10 from each side and 4 from the
+// top and the bottom, the outline included, and in the pill's slot the stack
+// keeps the pill's 10 after the header's title.
 constexpr double kKillSwitchNoticeHeight = 30;
 constexpr double kKillSwitchNoticeOutline = 1;
 constexpr double kKillSwitchNoticePaddingX = 9;
@@ -2032,10 +2054,10 @@ constexpr double kKillSwitchNoticePaddingY = 3;
 constexpr double kKillSwitchNoticeMargin = 10;
 constexpr colors::ThemeColor kKillSwitchNoticeFill = colors::kPillFill;
 constexpr uint8_t kKillSwitchNoticeOutlineAlpha = 0x59;
-// Under the pill, 8 below it, at the header's right padding. The pill is
-// centred in the pane header (UrPaneHeaderHeight 40, padding 12; App.xaml), so
-// its bottom is (40 - its height) / 2 above the pane's body.
-constexpr double kKillSwitchNoticeGap = 8;
+// Under the pill, the stack's gap (pillstack::kGap) below it, at the header's
+// right padding. The pill is centred in the pane header (UrPaneHeaderHeight
+// 40, padding 12; App.xaml), so its bottom is (40 - its height) / 2 above the
+// pane's body; while it is down the stack keeps the place it has under it.
 constexpr double kKillSwitchNoticeHeaderHeight = 40;
 constexpr double kKillSwitchNoticeHeaderPadding = 12;
 
@@ -2058,51 +2080,177 @@ std::string ConnectPage::RenderedConnectionStatus() const {
   return urnet::Connecting;
 }
 
-void ConnectPage::BuildKillSwitchNotice() {
-  killSwitchNoticeText_ = Controls::TextBlock();
-  // the pill label's face: the brand body font, 14, semibold, in amber
-  {
-    auto key = winrt::box_value(hstring{L"UrBodyFontFamily"});
-    if (auto app = Application::Current(); app && app.Resources().HasKey(key)) {
-      if (auto family =
-              app.Resources().Lookup(key).try_as<winrt::Microsoft::UI::Xaml::Media::FontFamily>()) {
-        killSwitchNoticeText_.FontFamily(family);
-      }
+namespace {
+
+// A placement is a DETACH and then an append, and Parent() is not an answer
+// this window can be asked for one: it has come back null while XAML still
+// counted the element as a child (the fold doors' FoldIndexOf carries the same
+// warning), and an Append on such an element is the "Element is already the
+// child of another element" crash that took the whole window down at startup -
+// the kill switch notice was placed once from ConnectPage's wire-up and again
+// from ApplyConnectStatus, and the second placement threw.
+//
+// So the stack's current home is SEARCHED, by identity, over the panels it can
+// be in (the three panes' bodies, the three slow-pill slots), and identity is
+// the IUnknown view: two accessors of one element can hand out different
+// interface pointers, and only that comparison sees through it.
+bool SameElement(IInspectable const& a, IInspectable const& b) {
+  if (!a || !b) return false;
+  return a.as<winrt::Windows::Foundation::IUnknown>() ==
+         b.as<winrt::Windows::Foundation::IUnknown>();
+}
+
+constexpr uint32_t kNotAChild = static_cast<uint32_t>(-1);
+
+uint32_t IndexOfChild(Panel const& panel, UIElement const& child) {
+  if (!panel || !child) return kNotAChild;
+  auto children = panel.Children();
+  for (uint32_t i = 0; i < children.Size(); ++i) {
+    if (SameElement(children.GetAt(i), child)) return i;
+  }
+  return kNotAChild;
+}
+
+// Out of every other panel of `homes`, and into `host` unless it is there
+// already: an element left where it is keeps its keyboard focus (the mode
+// pill), and its place is re-read on every status render.
+template <size_t N>
+void Rehome(std::array<Panel, N> const& homes, Panel const& host, UIElement const& element) {
+  for (auto const& home : homes) {
+    if (SameElement(home, host)) continue;
+    const uint32_t index = IndexOfChild(home, element);
+    if (index != kNotAChild) home.Children().RemoveAt(index);
+  }
+  if (host && IndexOfChild(host, element) == kNotAChild) host.Children().Append(element);
+}
+
+// The brand body font, the slow pill's words' face.
+void SetPillFont(TextBlock const& text) {
+  auto key = winrt::box_value(hstring{L"UrBodyFontFamily"});
+  if (auto app = Application::Current(); app && app.Resources().HasKey(key)) {
+    if (auto family =
+            app.Resources().Lookup(key).try_as<winrt::Microsoft::UI::Xaml::Media::FontFamily>()) {
+      text.FontFamily(family);
     }
   }
-  killSwitchNoticeText_.FontSize(14);
-  killSwitchNoticeText_.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
-  killSwitchNoticeText_.Foreground(colors::MakeBrush(colors::kUrAmber));
-  killSwitchNoticeText_.VerticalAlignment(VerticalAlignment::Center);
-  killSwitchNoticeText_.TextWrapping(TextWrapping::NoWrap);
-  // a readout: its words are its one element, as the pill's are
-  const hstring label = Loc("kill_switch_notice");
-  killSwitchNoticeText_.Text(label);
-  winrt::Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(killSwitchNoticeText_, label);
-  winrt::Microsoft::UI::Xaml::Automation::AutomationProperties::SetAutomationId(
-      killSwitchNoticeText_, L"acceptance.connect.kill-switch-notice");
+}
 
-  killSwitchNotice_ = Controls::Border();
-  killSwitchNotice_.Child(killSwitchNoticeText_);
-  // grows past 30 with Windows' text size, as the pill does
-  killSwitchNotice_.MinHeight(kKillSwitchNoticeHeight);
-  killSwitchNotice_.Padding(ThicknessHelper::FromLengths(
-      kKillSwitchNoticePaddingX, kKillSwitchNoticePaddingY, kKillSwitchNoticePaddingX,
-      kKillSwitchNoticePaddingY));
-  killSwitchNotice_.Background(colors::MakeBrush(kKillSwitchNoticeFill));
-  killSwitchNotice_.BorderBrush(
-      colors::MakeBrush(colors::WithAlpha(colors::kUrAmber, kKillSwitchNoticeOutlineAlpha)));
-  killSwitchNotice_.BorderThickness(ThicknessHelper::FromUniformLength(kKillSwitchNoticeOutline));
-  // square corners, like the pill's
-  killSwitchNotice_.CornerRadius(CornerRadiusHelper::FromUniformRadius(0));
-  killSwitchNotice_.HorizontalAlignment(HorizontalAlignment::Right);
-  killSwitchNotice_.Visibility(Visibility::Collapsed);
+// Words of a pill, on one line, decorative to a screen reader when the pill
+// is one element with its own name.
+TextBlock MakePillText(hstring const& words, double size, winrt::Windows::UI::Text::FontWeight weight,
+                       winrt::Microsoft::UI::Xaml::Media::Brush const& brush) {
+  TextBlock text;
+  SetPillFont(text);
+  text.FontSize(size);
+  text.FontWeight(weight);
+  text.Foreground(brush);
+  text.VerticalAlignment(VerticalAlignment::Center);
+  text.TextWrapping(TextWrapping::NoWrap);
+  text.Text(words);
+  return text;
+}
+
+// One of the mock's line icons, `size` square, stroked in `brush`: its 24 unit
+// drawing (pillstack::IconPath) in a 24 unit box the Viewbox scales, so the
+// stroke scales with it as the svg's does. Path.Data's mini-language has no
+// runtime parser a C++ caller can reach, so a one-element document goes
+// through XamlReader, as ConnectCanvas's ParsePath does. Decorative: the pill
+// is read by its name. Null for no icon.
+FrameworkElement MakePillIcon(pillstack::Icon icon, double size,
+                              winrt::Microsoft::UI::Xaml::Media::Brush const& brush) {
+  namespace media = winrt::Microsoft::UI::Xaml::Media;
+  const wchar_t* data = pillstack::IconPath(icon);
+  if (!data) return nullptr;
+  const std::wstring markup =
+      L"<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Data='" +
+      std::wstring(data) + L"'/>";
+  auto path = winrt::Microsoft::UI::Xaml::Markup::XamlReader::Load(hstring{markup})
+                  .as<winrt::Microsoft::UI::Xaml::Shapes::Path>();
+  path.Stroke(brush);
+  path.StrokeThickness(2);
+  path.StrokeLineJoin(media::PenLineJoin::Round);
+  path.StrokeStartLineCap(media::PenLineCap::Round);
+  path.StrokeEndLineCap(media::PenLineCap::Round);
+  Canvas box;
+  box.Width(24);
+  box.Height(24);
+  box.Children().Append(path);
+  Viewbox view;
+  view.Width(size);
+  view.Height(size);
+  view.Child(box);
+  view.VerticalAlignment(VerticalAlignment::Center);
+  view.IsHitTestVisible(false);
+  winrt::Microsoft::UI::Xaml::Automation::AutomationProperties::SetAccessibilityView(
+      view, winrt::Microsoft::UI::Xaml::Automation::Peers::AccessibilityView::Raw);
+  return view;
+}
+
+// An icon's colour: the gem in Quality's pink, the bolt in Speed's green, the
+// swap and the lock muted (the mock's colours, the palette's tokens).
+winrt::Microsoft::UI::Xaml::Media::Brush PillIconBrush(pillstack::Icon icon) {
+  switch (icon) {
+    case pillstack::Icon::Quality:
+      return colors::MakeBrush(colors::kUrPink);
+    case pillstack::Icon::Speed:
+      return colors::MakeBrush(colors::kProviderGreen);
+    case pillstack::Icon::Swap:
+    case pillstack::Icon::Lock:
+    case pillstack::Icon::None:
+      break;
+  }
+  return colors::MutedBrush();
+}
+
+}  // namespace
+
+void ConnectPage::BuildPillStack() {
+  // one column, right aligned, the rows 6 apart on one right edge
+  pillStack_ = Controls::StackPanel();
+  pillStack_.Orientation(Orientation::Vertical);
+  pillStack_.Spacing(pillstack::kGap);
+  pillStack_.HorizontalAlignment(HorizontalAlignment::Right);
+  pillStack_.Visibility(Visibility::Collapsed);
+
+  // the toast: the other theme's card and words, rounded 14, at the foot of the
+  // stack's pane, a polite live region; a readout nothing opens from
+  pillToastText_ = Controls::TextBlock();
+  SetPillFont(pillToastText_);
+  pillToastText_.FontSize(pillstack::kToastFontSize);
+  pillToastText_.LineHeight(pillstack::kToastLineHeight);
+  pillToastText_.Foreground(colors::MakeBrush(colors::kToastText));
+  pillToastText_.TextWrapping(TextWrapping::Wrap);
+  winrt::Microsoft::UI::Xaml::Automation::AutomationProperties::SetLiveSetting(
+      pillToastText_, winrt::Microsoft::UI::Xaml::Automation::Peers::AutomationLiveSetting::Polite);
+  pillToast_ = Controls::Border();
+  pillToast_.Child(pillToastText_);
+  pillToast_.Background(colors::MakeBrush(colors::kToastFill));
+  pillToast_.CornerRadius(CornerRadiusHelper::FromUniformRadius(pillstack::kToastRadius));
+  pillToast_.Padding(ThicknessHelper::FromLengths(pillstack::kToastPaddingX, pillstack::kToastPaddingY,
+                                                  pillstack::kToastPaddingX, pillstack::kToastPaddingY));
+  pillToast_.Margin(ThicknessHelper::FromLengths(pillstack::kToastMargin, 0, pillstack::kToastMargin,
+                                                 pillstack::kToastMargin));
+  pillToast_.HorizontalAlignment(HorizontalAlignment::Stretch);
+  pillToast_.VerticalAlignment(VerticalAlignment::Bottom);
+  pillToast_.IsHitTestVisible(false);
+  pillToast_.Visibility(Visibility::Collapsed);
+  // this page has no controller to time it: each toast its own 3 s
+  // (urnet::ConnectPillToastMillis), restarted by the next
+  pillToastTimer_ = w_.DispatcherQueue().CreateTimer();
+  pillToastTimer_.Interval(std::chrono::milliseconds(urnet::ConnectPillToastMillis));
+  pillToastTimer_.IsRepeating(false);
+  pillToastTimer_.Tick([weak = w_.get_weak()](auto const&, auto const&) {
+    if (auto self = weak.get()) {
+      auto& page = self->connect();
+      if (page.pillToastWords_.End(page.pillToastId_)) page.ApplyPillToast();
+    }
+  });
 
   // it moves between the pill's slot and under the pill as the pill shows
   if (slowPill_) {
     slowPill_->Root().RegisterPropertyChangedCallback(
         UIElement::VisibilityProperty(), [weak = w_.get_weak()](auto const&, auto const&) {
-          if (auto self = weak.get()) self->connect().PlaceKillSwitchNotice();
+          if (auto self = weak.get()) self->connect().PlacePillStack();
         });
   }
   // the stored kill switch, and each change a read publishes after
@@ -2114,7 +2262,7 @@ void ConnectPage::BuildKillSwitchNotice() {
       if (auto self = weak.get()) {
         auto& page = self->connect();
         page.killSwitchOn_ = killSwitch;
-        page.ApplyKillSwitchNotice();
+        page.ApplyPillStack();
       }
     });
   });
@@ -2125,80 +2273,278 @@ void ConnectPage::BuildKillSwitchNotice() {
       if (auto self = weak.get()) {
         auto& page = self->connect();
         page.systemStopped_ = systemStopped;
-        page.ApplyKillSwitchNotice();
+        page.ApplyPillStack();
       }
     });
   });
   systemStopped_ = Sdk().ServiceSystemStopped();
   killSwitchOn_ = Sdk().StoredKillSwitch();
-  ApplyKillSwitchNotice();
+  ApplyPillStack();
 }
 
-void ConnectPage::ApplyKillSwitchNotice() {
-  if (!killSwitchNotice_) return;
-  // the SDK's rules, over the stored kill switch, the service's system stop and
-  // the status this page renders; the system stop hides the kill switch's
-  // words; hidden with the pill while the can't-reach banner is open
-  const std::string status = RenderedConnectionStatus();
-  const bool systemStopNotice = urnet::systemStopNoticeVisible(systemStopped_, status);
-  const bool killSwitchNotice =
-      urnet::killSwitchNoticeVisible(killSwitchOn_ && !systemStopped_, status);
-  if (killSwitchNoticeShowsSystemStop_ != systemStopNotice) {
-    killSwitchNoticeShowsSystemStop_ = systemStopNotice;
-    ApplyKillSwitchNoticeWords();
+void ConnectPage::ApplyPillStack() {
+  if (!pillStack_) return;
+  // the sdk's rules over what this page shows: the plan, the drawer's mode and
+  // post-quantum switch, the status it renders, the stored kill switch and the
+  // service's system stop
+  urnet::ConnectPillStackState state;
+  state.Platform = urnet::SplitPlatformWindows;
+  state.Pro = w_.isPro();
+  state.WindowType = urnw::WindowTypeFor(SelectedMode());
+  state.PostQuantumEncryption = w_.PostQuantumToggle().IsOn();
+  state.ConnectionStatus = RenderedConnectionStatus();
+  state.KillSwitch = killSwitchOn_;
+  state.SystemStopped = systemStopped_;
+  std::vector<pillstack::Pill> pills;
+  try {
+    if (const std::optional<urnet::ConnectPillList> list = urnet::connectPillStackFor(state)) {
+      for (urnet::ConnectPill const& sdkPill : *list) {
+        pillstack::Pill pill;
+        pill.kind = sdkPill.Kind;
+        pill.visible = sdkPill.Visible;
+        pill.labelKey = sdkPill.LabelKey;
+        pill.tagKey = sdkPill.TagKey;
+        pill.iconId = sdkPill.IconId;
+        pill.trailingIconId = sdkPill.TrailingIconId;
+        pill.accessibilityLabelKey = sdkPill.AccessibilityLabelKey;
+        pill.tappable = sdkPill.Tappable;
+        pill.tone = sdkPill.Tone;
+        pills.push_back(std::move(pill));
+      }
+    }
+  } catch (const std::exception& e) {
+    // no stack rather than a guess at one
+    LogWarn("connect: reading the pill stack failed: {}", e.what());
   }
-  const bool visible = (systemStopNotice || killSwitchNotice) && !w_.RegionPromptBar().IsOpen();
-  killSwitchNotice_.Visibility(visible ? Visibility::Visible : Visibility::Collapsed);
-  PlaceKillSwitchNotice();
+  // the notices hide with the slow pill while the can't-reach banner is open
+  std::vector<pillstack::Row> rows = pillstack::RowsFor(pills, w_.RegionPromptBar().IsOpen());
+  if (rows != pillRows_) {
+    pillRows_ = std::move(rows);
+    DrawPillStack();
+  }
+  PlacePillStack();
 }
 
-void ConnectPage::ApplyKillSwitchNoticeWords() {
-  if (!killSwitchNoticeText_) return;
-  const hstring words = Loc(killSwitchNoticeShowsSystemStop_ ? "system_stop_notice_outside_app"
-                                                             : "kill_switch_notice");
-  killSwitchNoticeText_.Text(words);
-  winrt::Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(
-      killSwitchNoticeText_, killSwitchNoticeShowsSystemStop_
-                                 ? Loc("system_stop_notice_outside_app_accessibility")
-                                 : words);
+void ConnectPage::DrawPillStack() {
+  if (!pillStack_) return;
+  // a click on the mode pill redraws it in the new mode: keyboard focus moves
+  // to the new one rather than leaving the page
+  bool modeFocused = false;
+  if (auto root = pillStack_.XamlRoot()) {
+    if (auto focused = winrt::Microsoft::UI::Xaml::Input::FocusManager::GetFocusedElement(root)) {
+      for (auto const& child : pillStack_.Children()) {
+        if (SameElement(child, focused) && child.try_as<Button>()) modeFocused = true;
+      }
+    }
+  }
+  pillStack_.Children().Clear();
+  for (pillstack::Row const& row : pillRows_) pillStack_.Children().Append(MakePill(row));
+  pillStack_.Visibility(pillRows_.empty() ? Visibility::Collapsed : Visibility::Visible);
+  if (modeFocused) {
+    for (auto const& child : pillStack_.Children()) {
+      if (auto button = child.try_as<Button>()) button.Focus(FocusState::Programmatic);
+    }
+  }
 }
 
-void ConnectPage::PlaceKillSwitchNotice() {
-  if (!killSwitchNotice_ || !slowPill_) return;
+FrameworkElement ConnectPage::MakePill(pillstack::Row const& row) {
+  namespace automation = winrt::Microsoft::UI::Xaml::Automation;
+  using winrt::Windows::UI::Text::FontWeights;
+  const hstring words = Loc(row.labelKey);
+  const hstring name = Loc(row.accessibilityKey);
+
+  if (row.look == pillstack::Look::Notice) {
+    // the kill switch notice's box: the pill label's face, 14, semibold, in
+    // amber, in the pill's frame
+    TextBlock text = MakePillText(words, 14, FontWeights::SemiBold(), colors::MakeBrush(colors::kUrAmber));
+    // a readout: its words are its one element, as the pill's are
+    automation::AutomationProperties::SetName(text, name);
+    if (row.kind == pillstack::kKindKillSwitch) {
+      automation::AutomationProperties::SetAutomationId(text, L"acceptance.connect.kill-switch-notice");
+    }
+    Border notice;
+    notice.Child(text);
+    // grows past 30 with Windows' text size, as the pill does
+    notice.MinHeight(kKillSwitchNoticeHeight);
+    notice.Padding(ThicknessHelper::FromLengths(kKillSwitchNoticePaddingX, kKillSwitchNoticePaddingY,
+                                                kKillSwitchNoticePaddingX, kKillSwitchNoticePaddingY));
+    notice.Background(colors::MakeBrush(kKillSwitchNoticeFill));
+    notice.BorderBrush(colors::MakeBrush(colors::WithAlpha(colors::kUrAmber, kKillSwitchNoticeOutlineAlpha)));
+    notice.BorderThickness(ThicknessHelper::FromUniformLength(kKillSwitchNoticeOutline));
+    notice.CornerRadius(CornerRadiusHelper::FromUniformRadius(0));
+    notice.HorizontalAlignment(HorizontalAlignment::Right);
+    return notice;
+  }
+
+  // the mode and post-quantum pills: the icon, the words, the tag, the swap
+  const bool control = row.look == pillstack::Look::Control;
+  StackPanel line;
+  line.Orientation(Orientation::Horizontal);
+  line.Spacing(control ? pillstack::kControlSpacing : pillstack::kStatusSpacing);
+  line.VerticalAlignment(VerticalAlignment::Center);
+  if (auto icon = MakePillIcon(row.leading, control ? pillstack::kControlIconSize : pillstack::kStatusIconSize,
+                               PillIconBrush(row.leading))) {
+    line.Children().Append(icon);
+  }
+  TextBlock text = control ? MakePillText(words, pillstack::kControlFontSize, FontWeights::SemiBold(),
+                                          colors::TextBrush())
+                           : MakePillText(words, pillstack::kStatusFontSize, FontWeights::Normal(),
+                                          colors::MutedBrush());
+  line.Children().Append(text);
+  if (!row.tagKey.empty()) {
+    // "Auto", muted, after a hairline
+    Border tag;
+    tag.Child(MakePillText(Loc(row.tagKey), pillstack::kTagFontSize, FontWeights::Medium(), colors::MutedBrush()));
+    tag.BorderBrush(colors::MakeBrush(colors::kHairline));
+    tag.BorderThickness(ThicknessHelper::FromLengths(pillstack::kHairline, 0, 0, 0));
+    tag.Padding(ThicknessHelper::FromLengths(pillstack::kTagPaddingLeft, 0, 0, 0));
+    tag.VerticalAlignment(VerticalAlignment::Center);
+    line.Children().Append(tag);
+  }
+  if (auto icon = MakePillIcon(row.trailing, pillstack::kSwapIconSize, PillIconBrush(row.trailing))) {
+    line.Children().Append(icon);
+  }
+
+  if (!row.tappable) {
+    // a readout: its words are read with its name
+    automation::AutomationProperties::SetName(text, name);
+    Border pill;
+    pill.Child(line);
+    pill.MinHeight(control ? pillstack::kControlMinHeight : pillstack::kStatusMinHeight);
+    pill.Padding(ThicknessHelper::FromLengths(
+        control ? pillstack::kControlPaddingX : pillstack::kStatusPaddingX, 0,
+        control ? pillstack::kControlPaddingX : pillstack::kStatusPaddingX, 0));
+    pill.Background(colors::CardBrush());
+    pill.BorderBrush(colors::MakeBrush(colors::kHairline));
+    pill.BorderThickness(ThicknessHelper::FromUniformLength(pillstack::kHairline));
+    pill.CornerRadius(CornerRadiusHelper::FromUniformRadius(0));
+    pill.HorizontalAlignment(HorizontalAlignment::Right);
+    return pill;
+  }
+
+  // the mode pill: one button, read by its one name; the card button's hover
+  // and press, at the stack's square corners and hairline
+  for (auto const& part : line.Children()) {
+    automation::AutomationProperties::SetAccessibilityView(part, automation::Peers::AccessibilityView::Raw);
+  }
+  Button button;
+  if (auto style = rows::Lookup(L"UrCardButtonStyle")) button.Style(style);
+  button.Content(line);
+  button.MinHeight(pillstack::kControlMinHeight);
+  button.Padding(ThicknessHelper::FromLengths(pillstack::kControlPaddingX, 0, pillstack::kControlPaddingX, 0));
+  button.Background(colors::CardBrush());
+  button.BorderBrush(colors::MakeBrush(colors::kHairline));
+  button.BorderThickness(ThicknessHelper::FromUniformLength(pillstack::kHairline));
+  button.CornerRadius(CornerRadiusHelper::FromUniformRadius(0));
+  button.HorizontalAlignment(HorizontalAlignment::Right);
+  button.HorizontalContentAlignment(HorizontalAlignment::Center);
+  button.VerticalContentAlignment(VerticalAlignment::Center);
+  automation::AutomationProperties::SetName(button, name);
+  automation::AutomationProperties::SetAutomationId(button, L"acceptance.connect.mode-pill");
+  button.Click([weak = w_.get_weak()](IInspectable const&, RoutedEventArgs const&) {
+    if (auto self = weak.get()) self->connect().OnModePillClick();
+  });
+  return button;
+}
+
+void ConnectPage::PlacePillStack() {
+  if (!pillStack_ || !slowPill_) return;
   const int panes = slowPillPanes_ != 0 ? slowPillPanes_ : paneCount_;
   Controls::Grid pane = 3 <= panes    ? w_.ConnectPaneC()
                         : panes == 2 ? w_.ConnectPaneB()
                                      : w_.ConnectPaneA();
-  // the 40 px header holds one of the two: under the pill while it is up,
-  // in its slot while it is not
-  const bool underPill = slowPill_->Root().Visibility() == Visibility::Visible;
-  Controls::Panel host = underPill ? Controls::Panel{pane} : SlowPillHost(panes);
-  if (auto parent = killSwitchNotice_.Parent().try_as<Controls::Panel>(); parent != host) {
-    if (parent) {
-      uint32_t index = 0;
-      if (parent.Children().IndexOf(killSwitchNotice_, index)) parent.Children().RemoveAt(index);
-    }
-    host.Children().Append(killSwitchNotice_);
-  }
-  if (underPill) {
-    // the pane's body rows, over its content, 8 under the pill
-    Controls::Grid::SetRow(killSwitchNotice_, 1);
-    Controls::Grid::SetRowSpan(
-        killSwitchNotice_,
-        std::max<int32_t>(1, static_cast<int32_t>(pane.RowDefinitions().Size()) - 1));
-    Controls::Canvas::SetZIndex(killSwitchNotice_, 1);
-    killSwitchNotice_.VerticalAlignment(VerticalAlignment::Top);
-    const double pillHeight = std::max(kKillSwitchNoticeHeight, slowPill_->Root().ActualHeight());
-    const double top =
-        std::max(0.0, kKillSwitchNoticeGap - (kKillSwitchNoticeHeaderHeight - pillHeight) / 2);
-    killSwitchNotice_.Margin(ThicknessHelper::FromLengths(0, top, kKillSwitchNoticeHeaderPadding, 0));
+  // the 40 px header holds the pill, or one readout of the stack while the
+  // pill is not up; the rest sits under the header
+  const bool slowPillUp = slowPill_->Root().Visibility() == Visibility::Visible;
+  const bool inSlot = pillstack::InHeaderSlot(pillRows_, slowPillUp);
+  Controls::Panel host = inSlot ? SlowPillHost(panes) : Controls::Panel{pane};
+  // out of every other panel it can be in, then into the one this render wants
+  // (see SameElement: Parent() cannot be trusted for this, and the append
+  // throws on an element XAML still counts as parented)
+  const std::array<Panel, 6> homes = {
+      SlowPillHost(1), SlowPillHost(2), SlowPillHost(3),
+      Panel{w_.ConnectPaneA()}, Panel{w_.ConnectPaneB()}, Panel{w_.ConnectPaneC()}};
+  Rehome(homes, host, pillStack_);
+  const int32_t bodyRows = std::max<int32_t>(1, static_cast<int32_t>(pane.RowDefinitions().Size()) - 1);
+  if (!inSlot) {
+    // the pane's body rows, over its content, the stack's gap under the pill
+    Controls::Grid::SetRow(pillStack_, 1);
+    Controls::Grid::SetRowSpan(pillStack_, bodyRows);
+    Controls::Canvas::SetZIndex(pillStack_, 1);
+    pillStack_.VerticalAlignment(VerticalAlignment::Top);
+    const double pillHeight =
+        slowPillUp ? std::max(kKillSwitchNoticeHeight, slowPill_->Root().ActualHeight()) : kKillSwitchNoticeHeight;
+    const double top = std::max(0.0, pillstack::kGap - (kKillSwitchNoticeHeaderHeight - pillHeight) / 2);
+    pillStack_.Margin(ThicknessHelper::FromLengths(0, top, kKillSwitchNoticeHeaderPadding, 0));
   } else {
     // the pill's slot in the header, after the title as the pill sits
-    Controls::Grid::SetRow(killSwitchNotice_, 0);
-    Controls::Grid::SetRowSpan(killSwitchNotice_, 1);
-    killSwitchNotice_.VerticalAlignment(VerticalAlignment::Center);
-    killSwitchNotice_.Margin(ThicknessHelper::FromLengths(kKillSwitchNoticeMargin, 0, 0, 0));
+    Controls::Grid::SetRow(pillStack_, 0);
+    Controls::Grid::SetRowSpan(pillStack_, 1);
+    pillStack_.VerticalAlignment(VerticalAlignment::Center);
+    pillStack_.Margin(ThicknessHelper::FromLengths(kKillSwitchNoticeMargin, 0, 0, 0));
   }
+  // the toast at the foot of the same pane's body, over its content
+  if (pillToast_) {
+    const std::array<Panel, 3> bodies = {Panel{w_.ConnectPaneA()}, Panel{w_.ConnectPaneB()},
+                                         Panel{w_.ConnectPaneC()}};
+    Rehome(bodies, Panel{pane}, pillToast_);
+    Controls::Grid::SetRow(pillToast_, 1);
+    Controls::Grid::SetRowSpan(pillToast_, bodyRows);
+    Controls::Canvas::SetZIndex(pillToast_, 2);
+  }
+}
+
+void ConnectPage::OnModePillClick() {
+  // the sdk's next window type from the one the drawer holds: Speed from Auto,
+  // Auto from Speed, nothing from Quality, where the pill does not show
+  const std::string next = urnet::connectPillNextWindowType(urnw::WindowTypeFor(SelectedMode()));
+  if (next.empty()) return;
+  SelectorBarItem item{nullptr};
+  const std::array<std::pair<urnw::ConnectionMode, SelectorBarItem>, 3> items = {{
+      {urnw::ConnectionMode::Auto, w_.ModeAutoItem()},
+      {urnw::ConnectionMode::Web, w_.ModeWebItem()},
+      {urnw::ConnectionMode::Streaming, w_.ModeStreamingItem()},
+  }};
+  for (auto const& [mode, modeItem] : items) {
+    if (urnw::WindowTypeFor(mode) == next) item = modeItem;
+  }
+  if (!item) return;
+  // a choice in the drawer, as a click there makes it: the bar shows it, and
+  // the drawer's own handler turns Fixed IP off where it does not apply and
+  // writes the profile (PushPerformanceSettings), its one writer here
+  updatingControls_ = true;
+  w_.ConnectionModeBar().SelectedItem(item);
+  updatingControls_ = false;
+  OnConnectionModeChanged(w_.ConnectionModeBar(), nullptr);
+  ShowPillToast(urnet::connectPillToastKeyFor(next));
+}
+
+void ConnectPage::ShowPillToast(std::string const& toastKey) {
+  if (!pillToast_ || !pillToastTimer_) return;
+  pillToastId_ = pillToastWords_.Show(toastKey);
+  pillToastTimer_.Stop();
+  ApplyPillToast();
+  if (pillToastWords_.key().empty()) return;
+  pillToastTimer_.Start();
+  // a live region speaks only when its peer raises the change
+  if (auto peer = winrt::Microsoft::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer::
+          CreatePeerForElement(pillToastText_)) {
+    peer.RaiseAutomationEvent(winrt::Microsoft::UI::Xaml::Automation::Peers::AutomationEvents::LiveRegionChanged);
+  }
+}
+
+void ConnectPage::ApplyPillToast() {
+  if (!pillToast_) return;
+  const std::string& toastKey = pillToastWords_.key();
+  if (toastKey.empty()) {
+    pillToast_.Visibility(Visibility::Collapsed);
+    pillToastText_.Text(hstring{});
+    return;
+  }
+  const hstring words = Loc(toastKey);
+  pillToastText_.Text(words);
+  winrt::Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(pillToastText_, words);
+  pillToast_.Visibility(Visibility::Visible);
 }
 
 void ConnectPage::WireDrawerFeeds() {
@@ -2273,9 +2619,10 @@ void ConnectPage::WireDrawerFeeds() {
         auto& page = self->connect();
         page.splitRules_ = rules;
         page.ApplySplitRuleCount();
-        // The quick actions read the SAME publish (through CurrentHostRules),
-        // so a rule written from any surface - the sheet, not only the
-        // inspector's own buttons - re-renders the on/off state here.
+        // The quick actions read the same controller this publish comes
+        // from (SdkHost::QuickActionsFor), so a rule written from any surface
+        // - the sheet, not only the inspector's own buttons - re-renders the
+        // on/off state here.
         page.ApplyInspector();
         if (page.splitRulesSheet_) {
           page.splitRulesSheet_->Update(page.splitRules_, page.blockActions_,
@@ -2638,6 +2985,8 @@ void ConnectPage::SeedConnectControls() {
   // "Strong Anonymization" is the inverse of allowDirect
   w_.StrongAnonToggle().IsOn(!settings.allowDirect);
   w_.PostQuantumToggle().IsOn(settings.postQuantum);
+  // the pill stack shows the mode and post-quantum the drawer holds
+  ApplyPillStack();
   // the blocker is the device's alone: the drawer seed sets it (ResyncDrawer)
   // provide control mode ("manual"/unknown land on Never, the SDK's
   // conservative default case)
@@ -2668,6 +3017,8 @@ void ConnectPage::PushPerformanceSettings() {
   settings.allowDirect = !w_.StrongAnonToggle().IsOn();
   settings.postQuantum = w_.PostQuantumToggle().IsOn();
   Sdk().SetPerformanceSettings(settings);
+  // the pill stack follows the drawer's choice
+  ApplyPillStack();
 }
 
 void ConnectPage::OnConnectionModeChanged(SelectorBar const&,
@@ -3828,6 +4179,35 @@ const urnw::BlockActionItem* ConnectPage::SelectedConnectionAction() const {
   return nullptr;
 }
 
+namespace {
+
+// The words of a quick action's click, from the sdk's label (SplitQuickLabel*):
+// the outcome the click leaves, the same words the buttons have always had.
+// The remove labels name the other side, on the filled (in force) button.
+winrt::hstring QuickActionText(std::string const& label) {
+  if (label == urnet::SplitQuickLabelAllow || label == urnet::SplitQuickLabelRemoveBlock)
+    return Adv("adv_allow_host", L"Allow this host");
+  if (label == urnet::SplitQuickLabelBlock || label == urnet::SplitQuickLabelRemoveAllow)
+    return Adv("adv_block_host", L"Block this host");
+  if (label == urnet::SplitQuickLabelTunnel || label == urnet::SplitQuickLabelRemoveBypass)
+    return Adv("adv_always_tunnel", L"Always tunnel");
+  return Adv("adv_bypass_tunnel", L"Bypass the tunnel");
+}
+
+// The snackbar's line after a click: what a created rule does, or that the
+// rule in force was removed.
+winrt::hstring QuickActionDoneText(std::string const& label) {
+  if (label == urnet::SplitQuickLabelBlock) return Adv("adv_host_blocked", L"This host will be blocked");
+  if (label == urnet::SplitQuickLabelAllow) return Adv("adv_host_allowed", L"This host will be allowed");
+  if (label == urnet::SplitQuickLabelBypass)
+    return Adv("adv_host_bypassed", L"This host will bypass the tunnel");
+  if (label == urnet::SplitQuickLabelTunnel)
+    return Adv("adv_host_tunnelled", L"This host will use the tunnel");
+  return Adv("adv_rule_removed", L"Rule removed");
+}
+
+}  // namespace
+
 void ConnectPage::ApplyInspector() {
   // Normal mode: the group is not merely empty, it is gone. The third pane is
   // the statistics pane it has always been, with no vestigial header.
@@ -3893,8 +4273,11 @@ void ConnectPage::ApplyInspector() {
   // ---- the quick actions (observe -> decide -> rule) ----------------------
   // Derived on EVERY render, from the live overrides list: the click handlers
   // consume the stored state, so the state and the buttons can never disagree.
-  blockQuickAction_ = QuickActionFor(*action, true);
-  routeQuickAction_ = QuickActionFor(*action, false);
+  {
+    const urnw::SplitQuickActionsState quick = Sdk().QuickActionsFor(action->id);
+    blockQuickAction_ = quick.block;
+    routeQuickAction_ = quick.route;
+  }
   w_.InspectorActionsRow().Visibility(Visibility::Visible);
   // The label names what the click leaves behind: "Allow this host" over a
   // blocking rule (or a blocked verdict when no rule is in force), "Block
@@ -3904,16 +4287,10 @@ void ConnectPage::ApplyInspector() {
   // and a label read from it would name the click backwards exactly while
   // the undo snackbar is up. The fill says create vs remove
   // (ApplyQuickActionButton).
-  ApplyQuickActionButton(
-      w_.InspectorBlockButton(), blockQuickAction_,
-      (blockQuickAction_.active ? blockQuickAction_.polarity : action->block)
-          ? Adv("adv_allow_host", L"Allow this host")
-          : Adv("adv_block_host", L"Block this host"));
-  ApplyQuickActionButton(
-      w_.InspectorRouteButton(), routeQuickAction_,
-      (routeQuickAction_.active ? routeQuickAction_.polarity : action->local)
-          ? Adv("adv_always_tunnel", L"Always tunnel")
-          : Adv("adv_bypass_tunnel", L"Bypass the tunnel"));
+  ApplyQuickActionButton(w_.InspectorBlockButton(), blockQuickAction_,
+                         QuickActionText(blockQuickAction_.label));
+  ApplyQuickActionButton(w_.InspectorRouteButton(), routeQuickAction_,
+                         QuickActionText(routeQuickAction_.label));
   w_.InspectorCopyButton().Content(
       winrt::box_value(Adv("adv_copy_details", L"Copy details")));
 
@@ -4087,44 +4464,6 @@ void ConnectPage::ApplyInspector() {
 // action itself cannot answer "is a rule in force NOW": it snapshots the
 // decision as made and does not change when a rule is added afterwards, which
 // is exactly when the user reaches for these buttons.
-ConnectPage::InspectorQuickAction ConnectPage::QuickActionFor(
-    urnw::BlockActionItem const& action, bool blockKind) const {
-  InspectorQuickAction out;
-  // The host values a click would rule on: the matched names first, then the
-  // bare hosts, then the addresses - the same values, in the same order, the
-  // split-rule editor offers for this same action (OpenEditorForAction).
-  out.hosts = action.matchedHosts;
-  out.hosts.insert(out.hosts.end(), action.hosts.begin(), action.hosts.end());
-  out.hosts.insert(out.hosts.end(), action.matchedIps.begin(), action.matchedIps.end());
-  out.hosts.insert(out.hosts.end(), action.ips.begin(), action.ips.end());
-  out.enabled = !out.hosts.empty();
-
-  for (auto const& rule : Sdk().CurrentHostRules()) {
-    if (blockKind ? !rule.hasBlockOverride : !rule.hasRouteOverride) continue;
-    const bool covers = std::any_of(rule.hosts.begin(), rule.hosts.end(),
-                                    [&out](std::string const& host) {
-                                      return std::find(out.hosts.begin(), out.hosts.end(),
-                                                       host) != out.hosts.end();
-                                    });
-    // The flattened action carries ONE override id and the block decision wins
-    // the slot, so the id is safe to remove for the route kind only when no
-    // block override shared the decision (device_local
-    // blockActionFromConnectWithLock). The id match also catches the SDK's
-    // suffix matching: an override for the parent names this connection
-    // without spelling any of its exact hosts.
-    const bool idNamesKind = blockKind ? action.hasBlockOverride
-                                       : (action.hasRouteOverride && !action.hasBlockOverride);
-    const bool decided = idNamesKind && rule.overrideId == action.overrideId;
-    if (!covers && !decided) continue;
-    out.active = true;
-    out.overrideId = rule.overrideId;
-    out.polarity = blockKind ? rule.block : rule.routeLocal;
-    out.enabled = true;
-    return out;
-  }
-  return out;
-}
-
 // Filled action-blue when a rule is in force (the click removes it), the
 // style's own outlined rest when the click creates one - the toggle on-state
 // the switches already paint, on the button whose label names the outcome.
@@ -4164,26 +4503,19 @@ void ConnectPage::OnInspectorBlockToggle() {
 
 void ConnectPage::RunBlockQuickAction(InspectorQuickAction const& state,
                                       urnw::BlockActionItem const* action) {
-  if (!state.enabled) return;
-  if (state.active) {
-    // the toggle's off half: remove the rule in force, by id
-    Sdk().RemoveBlockRule(state.overrideId);
-    ShowInspectorRuleSnackbar(Adv("adv_rule_removed", L"Rule removed"), {});
-  } else {
-    if (!action) return;
-    // the inverse of the verdict: a tunnelled host gets a blocking rule; a
-    // host the default policy blocked gets an allowing one (the countermand)
-    const bool block = !action->block;
-    const std::string overrideId = Sdk().CreateBlockRule(state.hosts, block);
-    if (overrideId.empty()) return;
-    ShowInspectorRuleSnackbar(
-        block ? Adv("adv_host_blocked", L"This host will be blocked")
-              : Adv("adv_host_allowed", L"This host will be allowed"),
-        overrideId);
-  }
-  // Re-derive now; the write runs on SdkHost's write worker, and its republish
-  // of the overrides re-renders the buttons when it lands (the split rules
-  // handler calls ApplyInspector).
+  RunQuickAction(state, action, /*blockKind=*/true);
+}
+
+void ConnectPage::RunQuickAction(InspectorQuickAction const& state,
+                                 urnw::BlockActionItem const* action, bool blockKind) {
+  if (!state.enabled || !action) return;
+  // the sdk creates the rule its label names, or removes the one in force
+  std::shared_ptr<std::string> created = Sdk().RunQuickAction(action->id, blockKind);
+  ShowInspectorRuleSnackbar(QuickActionDoneText(state.label),
+                            state.active ? nullptr : std::move(created));
+  // Re-derive now; the write runs on SdkHost's write worker, and the split
+  // rules controller's next snapshot re-renders the buttons when it lands
+  // (the split rules handler calls ApplyInspector).
   ApplyInspector();
 }
 
@@ -4193,24 +4525,7 @@ void ConnectPage::OnInspectorRouteToggle() {
 
 void ConnectPage::RunRouteQuickAction(InspectorQuickAction const& state,
                                       urnw::BlockActionItem const* action) {
-  if (!state.enabled) return;
-  if (state.active) {
-    Sdk().RemoveSplitRule(state.overrideId);
-    ShowInspectorRuleSnackbar(Adv("adv_rule_removed", L"Rule removed"), {});
-  } else {
-    if (!action) return;
-    // the inverse of the verdict, as with the block pair: bypassed gets a
-    // tunnel rule (Local=false), tunnelled gets a bypass rule (Local=true)
-    const std::string overrideId = action->local
-                                       ? Sdk().CreateTunnelRule(state.hosts)
-                                       : Sdk().CreateSplitRule(state.hosts);
-    if (overrideId.empty()) return;
-    ShowInspectorRuleSnackbar(
-        action->local ? Adv("adv_host_tunnelled", L"This host will use the tunnel")
-                      : Adv("adv_host_bypassed", L"This host will bypass the tunnel"),
-        overrideId);
-  }
-  ApplyInspector();
+  RunQuickAction(state, action, /*blockKind=*/false);
 }
 
 void ConnectPage::OnInspectorCopyDetails() {
@@ -4311,6 +4626,8 @@ void ConnectPage::ShowConnectionRowMenu(
       target.byteCount = fold.byteCount;
       target.packetCount = fold.packetCount;
       if (fold.latest) {
+        // the sdk's quick actions take an action: the group's latest
+        target.id = fold.latest->id;
         target.overrideId = fold.latest->overrideId;
         target.hasBlockOverride = fold.latest->hasBlockOverride;
         target.hasRouteOverride = fold.latest->hasRouteOverride;
@@ -4320,18 +4637,16 @@ void ConnectPage::ShowConnectionRowMenu(
     if (!found) return;
   }
 
-  const InspectorQuickAction blockState = QuickActionFor(target, true);
-  const InspectorQuickAction routeState = QuickActionFor(target, false);
+  const urnw::SplitQuickActionsState quick = Sdk().QuickActionsFor(target.id);
+  const InspectorQuickAction blockState = quick.block;
+  const InspectorQuickAction routeState = quick.route;
 
   MenuFlyout flyout;
   MenuFlyoutItem blockItem;
-  // The label names what the click leaves behind - the active rule's polarity,
-  // else the verdict - the exact reading the inspector's buttons print
+  // The sdk's label, in the words the inspector's buttons print
   // (ApplyInspector), so the menu and the buttons never name the same click
   // two ways.
-  blockItem.Text((blockState.active ? blockState.polarity : target.block)
-                     ? Adv("adv_allow_host", L"Allow this host")
-                     : Adv("adv_block_host", L"Block this host"));
+  blockItem.Text(QuickActionText(blockState.label));
   blockItem.IsEnabled(blockState.enabled);
   blockItem.Click([weak = w_.get_weak(), blockState, target](auto const&, auto const&) {
     if (auto self = weak.get()) {
@@ -4340,9 +4655,7 @@ void ConnectPage::ShowConnectionRowMenu(
   });
   flyout.Items().Append(blockItem);
   MenuFlyoutItem routeItem;
-  routeItem.Text((routeState.active ? routeState.polarity : target.local)
-                     ? Adv("adv_always_tunnel", L"Always tunnel")
-                     : Adv("adv_bypass_tunnel", L"Bypass the tunnel"));
+  routeItem.Text(QuickActionText(routeState.label));
   routeItem.IsEnabled(routeState.enabled);
   routeItem.Click([weak = w_.get_weak(), routeState, target](auto const&, auto const&) {
     if (auto self = weak.get()) {
@@ -4361,26 +4674,25 @@ void ConnectPage::ShowConnectionRowMenu(
 }
 
 void ConnectPage::OnInspectorUndo() {
-  if (inspectorUndoOverrideId_.empty()) return;
-  const std::string overrideId = inspectorUndoOverrideId_;
-  inspectorUndoOverrideId_.clear();
+  if (!inspectorUndoRule_) return;
+  std::shared_ptr<std::string> created = std::move(inspectorUndoRule_);
+  inspectorUndoRule_.reset();
   if (inspectorSnackbar_) inspectorSnackbar_->Hide();
-  // Kind-agnostic by construction: split, tunnel and block rules share the one
-  // overrides store, and removal from it is by id (SdkHost::RemoveBlockRule).
-  Sdk().RemoveBlockRule(overrideId);
+  // after the create on the same write worker, by the id it gave
+  Sdk().UndoSplitRule(std::move(created));
   ApplyInspector();
 }
 
 void ConnectPage::ShowInspectorRuleSnackbar(winrt::hstring const& message,
-                                            std::string undoOverrideId) {
-  inspectorUndoOverrideId_ = std::move(undoOverrideId);
+                                            std::shared_ptr<std::string> undoRule) {
+  inspectorUndoRule_ = std::move(undoRule);
   if (!inspectorSnackbar_) return;
   // The action slot exists only while there is something to undo: a creation
   // arms Undo (which deletes the just-created override by id), a removal is
   // the plain acknowledgement. One bar, so one message at a time - a second
   // Show restarts the auto-dismiss window (kit::Snackbar), and Success is one
   // of the severities that dismiss themselves.
-  if (inspectorUndoOverrideId_.empty()) {
+  if (!inspectorUndoRule_) {
     w_.InspectorSnackbar().ActionButton(nullptr);
   } else {
     w_.InspectorSnackbar().ActionButton(inspectorUndoButton_);
@@ -4602,15 +4914,21 @@ void ConnectPage::ApplySplitRulesList() {
   }
   for (auto const& rule : splitRules_) {
     auto row = urnw::kit::MakePaneListRow(36);
-    // routeLocal sends the cluster AROUND the tunnel; amber is the same "not
-    // protected, on purpose" colour the connections table gives that decision.
-    row.dot.Fill(urnw::colors::MakeBrush(rule.routeLocal ? urnw::colors::kUrAmber
-                                                         : urnw::colors::kUrGreen));
+    // What the rule does (SplitRuleBadges.h): amber around the tunnel, the
+    // "not protected, on purpose" colour the connections table gives that
+    // decision, green through it, red blocked.
+    const std::optional<urnw::SplitRuleBadge> badge = urnw::SplitRuleBadgeFor(rule.mode);
+    const urnw::SplitRuleTone tone = badge ? badge->tone : urnw::SplitRuleTone::Tunnel;
+    row.dot.Fill(urnw::colors::MakeBrush(tone == urnw::SplitRuleTone::Bypass ? urnw::colors::kUrAmber
+                                         : tone == urnw::SplitRuleTone::Block
+                                             ? urnw::colors::kUrCoral
+                                             : urnw::colors::kUrGreen));
     row.title.Text(rule.hosts.empty() ? Loc("unknown") : H(rule.hosts.front()));
     row.meta.Text(1 < rule.hosts.size()
                       ? hstring{urnw::Plural("host_count",
                                              static_cast<int64_t>(rule.hosts.size()))}
-                      : Loc(rule.routeLocal ? "local" : "remote"));
+                  : badge ? Loc(badge->key)
+                          : hstring{});
     host.Children().Append(row.root);
   }
 }
@@ -5098,7 +5416,7 @@ void ConnectPage::ApplyPreviewSample() {
     urnw::SplitRule rule;
     rule.overrideId = host;
     rule.hosts = {host};
-    rule.routeLocal = local;
+    rule.mode = local ? urnet::SplitModeBypass : urnet::SplitModeTunnel;
     splitRules_.push_back(rule);
   }
 
