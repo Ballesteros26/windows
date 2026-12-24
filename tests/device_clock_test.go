@@ -15,11 +15,12 @@ import (
 // is wrong). `urnetworkd selftest` checks the same turns against the SDK's
 // own rule, and Windows' words for the skew, on Windows.
 func TestDeviceClock(t *testing.T) {
+	t.Parallel()
 	compiler, err := exec.LookPath("c++")
 	if err != nil {
 		t.Fatal("device clock tests require a C++20 compiler: ", err)
 	}
-	root := repositoryRoot(t)
+	root := RepositoryRoot(t)
 	appDir := filepath.Join(root, "app")
 	program := filepath.Join(t.TempDir(), "device-clock-tests")
 	build := exec.Command(compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror",
