@@ -1,30 +1,145 @@
-name: build-debug
+name: nightly-oneclick
 
 on:
-  push:
   workflow_dispatch:
+    inputs:
+      sdk_ref:
+        description: "urnetwork/sdk ref"
+        required: true
+        default: "main"
+        type: string
+      windows_ref:
+        description: "urnetwork/windows ref to merge into dev (ephemeral, not pushed)"
+        required: true
+        default: "main"
+        type: string
+      configuration:
+        description: "MSBuild configuration"
+        required: true
+        default: "Debug"
+        type: choice
+        options:
+          - Debug
+          - Release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-oneclick
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 60
     env:
-      CONFIGURATION: Debug
+      GOEXPERIMENT: greenteagc
+      SDK_REF: ${{ inputs.sdk_ref || 'main' }}
+      WINDOWS_REF: ${{ inputs.windows_ref || 'main' }}
+      CONFIGURATION: ${{ inputs.configuration || 'Debug' }}
     steps:
-      - name: Checkout
+      # 1. Your fork (dev). Local patches on dev are preserved.
+      - name: Checkout Windows fork (dev)
         uses: actions/checkout@v4
+        with:
+          path: windows
+          fetch-depth: 0
+
+      # 2. Merge upstream windows main inside the runner only.
+      #    Nothing is pushed back, so no manual "Update branch" click.
+      - name: Merge upstream urnetwork/windows (ephemeral)
+        shell: bash
+        run: |
+          cd windows
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/urnetwork/windows.git
+          git fetch upstream "$WINDOWS_REF"
+          echo "Upstream windows/$WINDOWS_REF = $(git rev-parse FETCH_HEAD)"
+          git merge --no-edit FETCH_HEAD
+          echo "Merged HEAD = $(git rev-parse HEAD)"
+
+      # 3. Latest SDK straight from upstream. No fork sync needed.
+      - name: Checkout urnetwork/sdk
+        uses: actions/checkout@v4
+        with:
+          repository: urnetwork/sdk
+          ref: ${{ env.SDK_REF }}
+          path: sdk
+          fetch-depth: 1
+
+      - name: Clone sibling modules
+        shell: bash
+        run: |
+          for repo in connect glog quic-go goidenticons gvisor proxy userwireguard; do
+            git clone --depth 1 "https://github.com/urnetwork/${repo}.git" "${repo}"
+            echo "${repo} = $(git -C "${repo}" rev-parse HEAD)"
+          done
+          echo "sdk = $(git -C sdk rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sdk/go.mod
+          cache-dependency-path: sdk/go.sum
+
+      - name: Install mingw-w64 toolchain
+        run: choco install mingw --yes
+
+      - name: Install llvm-mingw toolchain
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/mstorsjo/llvm-mingw/releases/download/20240619/llvm-mingw-20240619-ucrt-x86_64.zip -OutFile llvm-mingw.zip
+          Expand-Archive -Path llvm-mingw.zip -DestinationPath llvm-mingw
+          Add-Content $env:GITHUB_PATH "$env:GITHUB_WORKSPACE\llvm-mingw\llvm-mingw-20240619-ucrt-x86_64\bin"
+
+      # Upstream README warns: running the generator with GOOS=windows drops
+      # !windows declarations. Build first, then run with GOOS=linux.
+      - name: Generate cgo ABI (GOOS=linux)
+        shell: bash
+        run: |
+          cd sdk/cgo
+          go build -o gen_tool.exe ./gen
+          GOOS=linux ./gen_tool.exe
+
+      # amd64 only: arm64 is never used by the x64 Windows build,
+      # so skipping it also removes the >25MB problem entirely.
+      - name: Build windows amd64 dll
+        shell: bash
+        run: cd sdk/cgo && make build_windows_amd64
+
+      - name: Package SDK zip into Windows tree
+        shell: pwsh
+        run: |
+          $dll = "sdk\cgo\build\windows\amd64\URnetworkSdk.dll"
+          if (-not (Test-Path $dll)) { throw "missing $dll" }
+          Get-ChildItem -Recurse sdk\cgo\build\windows | Select-Object FullName, Length
+          Compress-Archive -Path sdk\cgo\build\windows `
+            -DestinationPath windows\URnetworkSdkWindows.zip -Force
+          python -m zipfile -l windows\URnetworkSdkWindows.zip
 
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
-      - name: Fetch dependencies and build
+      - name: Fetch dependencies and build Windows app
         shell: pwsh
+        working-directory: windows
         run: |
-          $sdkZip = Join-Path $env:GITHUB_WORKSPACE "URnetworkSdkWindows.zip"
+          $sdkZip = Join-Path (Get-Location) "URnetworkSdkWindows.zip"
           if (-not (Test-Path $sdkZip)) { throw "URnetworkSdkWindows.zip not found at $sdkZip" }
 
-          .\app\tools\fetch-deps.ps1 -SdkZip $sdkZip -Platforms x64 -Configuration $env:CONFIGURATION
+          .\app\tools\fetch-deps.ps1 -SdkZip $sdkZip -Platforms x64
+
+          $required = @(
+            "app\third_party\urnetwork-sdk\amd64\URnetworkSdk.dll",
+            "app\third_party\urnetwork-sdk\amd64\URnetworkSdk.lib"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f)) { throw "missing after fetch-deps: $f" }
+          }
 
           $msbuildArgs = @(
             "app\URnetwork.sln",
@@ -41,9 +156,26 @@ jobs:
           msbuild @msbuildArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload build output
+      - name: Write provenance
+        shell: bash
+        run: |
+          out="windows/app/build/x64/${CONFIGURATION}"
+          {
+            echo "built_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "configuration=${CONFIGURATION}"
+            echo "windows_fork_head=$(git -C windows rev-parse HEAD)"
+            echo "windows_upstream_ref=${WINDOWS_REF}"
+            echo "sdk_ref=${SDK_REF}"
+            echo "sdk_head=$(git -C sdk rev-parse HEAD)"
+            for repo in connect glog quic-go goidenticons gvisor proxy userwireguard; do
+              echo "${repo}_head=$(git -C "${repo}" rev-parse HEAD)"
+            done
+          } | tee "${out}/BUILD-INFO.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload final artifact
         uses: actions/upload-artifact@v4
         with:
-          name: URnetwork-${{ env.CONFIGURATION }}-x64
-          path: app/build/x64/${{ env.CONFIGURATION }}
+          name: URnetwork-${{ env.CONFIGURATION }}-x64-nightly
+          path: windows/app/build/x64/${{ env.CONFIGURATION }}
           if-no-files-found: error
+          retention-days: 14
